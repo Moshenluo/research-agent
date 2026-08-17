@@ -31,3 +31,6 @@ Thumbs.db
 # Environment
 .env
 .env.local
+
+# Local brainstorm / agent session artifacts
+.superpowers/

@@ -73,3 +73,28 @@ def test_unknown_tool_raises():
     registry = ToolRegistry()
     with pytest.raises(KeyError):
         registry.call("missing", {})
+
+
+def test_call_does_not_mutate_handler_return_dict():
+    registry = ToolRegistry()
+    shared = {"text": "hi"}
+
+    def echo() -> dict:
+        return shared
+
+    registry.register(
+        ToolSpec(
+            name="echo",
+            description="echo text",
+            schema={"type": "object", "properties": {}},
+            side_effect="read",
+            cost=1,
+        ),
+        echo,
+    )
+
+    result = registry.call("echo", {})
+    assert result["ok"] is True
+    assert result["sources"] == []
+    assert "ok" not in shared
+    assert "sources" not in shared

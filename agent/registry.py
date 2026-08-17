@@ -35,6 +35,7 @@ class ToolRegistry:
         result = self._handlers[name](**args)
         if not isinstance(result, dict):
             raise TypeError(f"Tool {name} must return dict")
-        result.setdefault("ok", True)
-        result.setdefault("sources", [])
-        return result
+        out = dict(result)
+        out.setdefault("ok", True)
+        out.setdefault("sources", [])
+        return out

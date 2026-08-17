@@ -34,3 +34,5 @@ Thumbs.db
 
 # Local brainstorm / agent session artifacts
 .superpowers/
+
+.worktrees/

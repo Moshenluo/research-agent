@@ -3,6 +3,7 @@
 基于 Streamlit 的 RAG 对话引擎 — 自动连接知识库，感知更新
 """
 
+import json
 import os
 import time
 import traceback
@@ -14,17 +15,6 @@ os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
 import streamlit as st
 from pathlib import Path
 import config
-
-# ──────────────────────────────────────────
-# 页面配置
-# ──────────────────────────────────────────
-
-st.set_page_config(
-    page_title=config.APP_TITLE,
-    page_icon=config.PAGE_ICON,
-    layout="wide",
-    initial_sidebar_state="expanded",
-)
 
 # ──────────────────────────────────────────
 # CSS 样式
@@ -130,8 +120,6 @@ CUSTOM_CSS = """
 </style>
 """
 
-st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
-
 
 # ──────────────────────────────────────────
 # Session State
@@ -146,13 +134,11 @@ def init_session():
         "last_check_time": 0,
         "_auto_sync_done": False,
         "_auto_sync_retry": 0,
+        "_manual_check_requested": False,
     }
     for k, v in defaults.items():
         if k not in st.session_state:
             st.session_state[k] = v
-
-
-init_session()
 
 
 # ──────────────────────────────────────────
@@ -172,7 +158,8 @@ def get_cached_engine():
 
 def check_and_update_engine():
     """检查知识库是否变更，如有变更则增量更新"""
-    from ingest import load_manifest, save_manifest, compute_file_hash
+    from knowledge.index import load_manifest
+    from kb_scanner import build_manifest, diff_manifest
     from pathlib import Path
     import config as cfg
 
@@ -189,35 +176,12 @@ def check_and_update_engine():
     if not kb.exists():
         return None
 
-    current_manifest = {}
-    for md_file in kb.rglob("*.md"):
-        if any(p.startswith(".") for p in md_file.relative_to(kb).parts):
-            continue
-        try:
-            rel = str(md_file.relative_to(kb))
-            current_manifest[rel] = compute_file_hash(str(md_file))
-        except Exception:
-            continue
+    current_manifest = build_manifest(kb, cfg.KB_SUBDIRS, cfg.KB_TOP_FILES)
+    changes = diff_manifest(old_manifest, current_manifest)
 
-    # 也扫描顶层文件
-    for filename in cfg.KB_TOP_FILES:
-        fp = kb / filename
-        if fp.exists():
-            current_manifest[filename] = compute_file_hash(str(fp))
-
-    added = set(current_manifest.keys()) - set(old_manifest.keys())
-    removed = set(old_manifest.keys()) - set(current_manifest.keys())
-    changed = {
-        k for k in set(current_manifest.keys()) & set(old_manifest.keys())
-        if current_manifest[k] != old_manifest[k]
-    }
-
-    if added or removed or changed:
-        return {
-            "added": list(added), "removed": list(removed), "changed": list(changed),
-            "total_changes": len(added) + len(removed) + len(changed),
-            "manifest": current_manifest,
-        }
+    if changes["total_changes"] > 0:
+        changes["manifest"] = current_manifest
+        return changes
     return None
 
 
@@ -255,6 +219,9 @@ def initialize_app():
         return status
 
     status["state"] = "ready"
+    if st.session_state.get("_manual_check_requested"):
+        status["checked_no_changes"] = True
+        status["checked_at"] = time.strftime("%H:%M:%S")
     return status
 
 
@@ -275,27 +242,15 @@ def run_auto_sync(changes: dict):
 
 def _rebuild_graph():
     """重建知识图谱"""
-    import config as cfg
-    from langchain_openai import ChatOpenAI
-    from ingest import load_all_documents, split_documents, expand_links
-    from graph import build_graph_from_chunks
+    from background_jobs import start_graph_build
 
-    if not cfg.LLM_API_KEY:
+    if not config.LLM_API_KEY:
         st.warning("LLM API Key 未配置，跳过高风险构建")
-        return
+        return None
 
-    llm = ChatOpenAI(
-        model=cfg.LLM_MODEL,
-        api_key=cfg.LLM_API_KEY,
-        base_url=cfg.LLM_API_BASE,
-        temperature=0.1,
-        max_tokens=1024,
-    )
-    docs = load_all_documents(cfg.KB_ROOT)
-    expanded = expand_links(docs, cfg.KB_ROOT)
-    chunks = split_documents(expanded)
-    kg = build_graph_from_chunks(chunks, llm)
-    st.toast(f"图谱构建完成：{kg.graph.number_of_nodes()} 节点, {kg.graph.number_of_edges()} 边")
+    job = start_graph_build()
+    st.session_state["graph_build_job"] = job
+    return job
 
 
 # ──────────────────────────────────────────
@@ -318,6 +273,8 @@ def render_sidebar():
 
         # 模式
         mode = st.radio("", ["💬 对话", "🔍 搜索", "📊 浏览"], label_visibility="collapsed")
+        if "对话" in mode:
+            st.radio("引擎", ["Classic RAG", "Agent"], key="engine_mode")
         st.divider()
 
         # 引擎状态
@@ -347,6 +304,10 @@ def render_sidebar():
             </div>
             """, unsafe_allow_html=True)
 
+            if status.get("checked_no_changes"):
+                st.success(f"已检查，知识库无变更。{status.get('checked_at', '')}")
+                st.session_state._manual_check_requested = False
+
             # KB 统计
             with st.expander("📊 类型分布"):
                 engine = get_cached_engine()
@@ -364,8 +325,8 @@ def render_sidebar():
             # 知识图谱统计
             with st.expander("🧠 知识图谱"):
                 try:
-                    from graph import load_graph
-                    kg = load_graph()
+                    from knowledge.graph import GraphService
+                    kg = GraphService().load()
                     if kg and kg.graph.number_of_nodes() > 0:
                         nodes = kg.graph.number_of_nodes()
                         edges = kg.graph.number_of_edges()
@@ -382,6 +343,7 @@ def render_sidebar():
                 if st.button("🔄 检查更新", use_container_width=True):
                     st.session_state._auto_sync_done = False
                     st.session_state._auto_sync_retry = 0
+                    st.session_state._manual_check_requested = True
                     st.cache_resource.clear()
                     st.rerun()
             with col2:
@@ -397,10 +359,15 @@ def render_sidebar():
 
             # 知识图谱构建
             if st.button("🧠 构建知识图谱", use_container_width=True):
-                with st.spinner("构建知识图谱中..."):
-                    _rebuild_graph()
-                st.cache_resource.clear()
-                st.rerun()
+                job = _rebuild_graph()
+                if job:
+                    st.success(f"知识图谱已在后台构建，PID {job['pid']}")
+                    st.caption(f"日志：{job['log_path']}")
+
+            graph_job = st.session_state.get("graph_build_job")
+            if graph_job:
+                st.caption(f"图谱构建后台任务：PID {graph_job['pid']}")
+                st.caption(f"日志：{graph_job['log_path']}")
 
         elif status["state"] == "outdated":
             changes = status["changes"]
@@ -457,6 +424,25 @@ def render_sidebar():
     return mode
 
 
+def get_agent_runtime(engine):
+    from agent.plugins import load_default_plugins
+    from agent.registry import ToolRegistry
+    from agent.runtime import AgentRuntime
+
+    registry = ToolRegistry()
+    load_default_plugins(
+        registry,
+        retriever=engine.retriever,
+        graph=engine.graph_service,
+        demo_fs_root=Path(__file__).parent / "demo_sandbox",
+    )
+
+    def llm_complete(prompt: str) -> str:
+        return engine.llm.invoke(prompt).content
+
+    return AgentRuntime(registry=registry, planner_llm=llm_complete, answer_llm=llm_complete)
+
+
 # ──────────────────────────────────────────
 # 对话模式
 # ──────────────────────────────────────────
@@ -507,6 +493,20 @@ def render_chat():
                             st.caption(src.get("content_preview", ""))
                 if msg.get("intent"):
                     st.caption(INTENT_LABELS.get(msg["intent"], msg["intent"]))
+                if msg.get("plan_md"):
+                    with st.expander("🧭 Plan"):
+                        st.markdown(msg["plan_md"])
+                if msg.get("trace_md"):
+                    with st.expander("🧾 Evidence Trace"):
+                        st.markdown(msg["trace_md"])
+                if msg.get("trace_json"):
+                    st.download_button(
+                        "下载 Trace JSON",
+                        data=msg["trace_json"],
+                        file_name="agent_trace.json",
+                        mime="application/json",
+                        key=f"trace_dl_{id(msg)}",
+                    )
 
     # 输入
     prompt = st.chat_input("输入你的问题...")
@@ -525,6 +525,47 @@ def render_chat():
 
         with st.chat_message("assistant"):
             try:
+                if st.session_state.get("engine_mode") == "Agent":
+                    from agent.ui_helpers import format_plan_markdown, format_trace_markdown
+
+                    if not engine.llm:
+                        raise RuntimeError("LLM 未配置，请先配置 API Key")
+                    runtime = get_agent_runtime(engine)
+                    result = runtime.run(prompt)
+                    answer = result.answer
+                    sources = result.sources
+                    intent = result.intent
+                    plan_md = format_plan_markdown(result.plan)
+                    trace_md = format_trace_markdown(result.trace)
+                    trace_json = json.dumps(result.trace_dict(), ensure_ascii=False, indent=2)
+                    st.markdown(answer)
+                    with st.expander("🧭 Plan"):
+                        st.markdown(plan_md)
+                    with st.expander("🧾 Evidence Trace"):
+                        st.markdown(trace_md)
+                    st.download_button(
+                        "下载 Trace JSON",
+                        data=trace_json,
+                        file_name="agent_trace.json",
+                        mime="application/json",
+                        key=f"trace_dl_live_{len(st.session_state.chat_history)}",
+                    )
+                    if sources:
+                        with st.expander(f"📎 来源 ({len(sources)} 条)"):
+                            for src in sources:
+                                st.caption(src.get("source_file", ""))
+                    st.caption(INTENT_LABELS.get(intent, intent))
+                    st.session_state.chat_history.append({
+                        "role": "assistant",
+                        "content": answer,
+                        "sources": sources,
+                        "intent": intent,
+                        "plan_md": plan_md,
+                        "trace_md": trace_md,
+                        "trace_json": trace_json,
+                    })
+                    return
+
                 placeholder = st.empty()
                 sources, intent = [], "general"
                 parts = []
@@ -628,11 +669,28 @@ def render_browse():
 # Main
 # ──────────────────────────────────────────
 
-mode = render_sidebar()
+def configure_page():
+    st.set_page_config(
+        page_title=config.APP_TITLE,
+        page_icon=config.PAGE_ICON,
+        layout="wide",
+        initial_sidebar_state="expanded",
+    )
+    st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
+    init_session()
 
-if "对话" in mode:
-    render_chat()
-elif "搜索" in mode:
-    render_search()
-elif "浏览" in mode:
-    render_browse()
+
+def main():
+    configure_page()
+    mode = render_sidebar()
+
+    if "对话" in mode:
+        render_chat()
+    elif "搜索" in mode:
+        render_search()
+    elif "浏览" in mode:
+        render_browse()
+
+
+if __name__ == "__main__":
+    main()

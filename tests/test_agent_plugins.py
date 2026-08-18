@@ -1,3 +1,4 @@
+import shutil
 from pathlib import Path
 
 from agent.plugins.demo_fs import register_demo_fs
@@ -21,3 +22,18 @@ def test_demo_fs_blocks_path_escape(tmp_path: Path):
     register_demo_fs(registry, root=tmp_path)
     result = registry.call("fs.read", {"relative_path": "../secret.txt"})
     assert result["ok"] is False
+
+
+def test_demo_fs_read_succeeds_with_relative_root():
+    root = Path("rel_sandbox_demo")
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        (root / "note.txt").write_text("hello relative", encoding="utf-8")
+        registry = ToolRegistry()
+        register_demo_fs(registry, root=root)
+
+        result = registry.call("fs.read", {"relative_path": "note.txt"})
+        assert result["ok"] is True
+        assert result["content"] == "hello relative"
+    finally:
+        shutil.rmtree(root, ignore_errors=True)

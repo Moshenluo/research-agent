@@ -18,6 +18,7 @@ def _resolve(root: Path, relative_path: str) -> Path | None:
 def register_demo_fs(registry: ToolRegistry, root: Path) -> None:
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
+    root = root.resolve()
 
     def fs_list(relative_path: str = ".") -> Dict[str, Any]:
         target = _resolve(root, relative_path)

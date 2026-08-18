@@ -49,7 +49,10 @@ class KnowledgeGroundedPlanner:
     def _ground(self, goal: str) -> List[str]:
         if "kb.search" not in {s.name for s in self.registry.list_specs()}:
             return []
-        result = self.registry.call("kb.search", {"query": goal, "top_k": self.ground_top_k})
+        try:
+            result = self.registry.call("kb.search", {"query": goal, "top_k": self.ground_top_k})
+        except Exception:
+            return []
         previews = []
         for item in result.get("results", [])[: self.ground_top_k]:
             previews.append(f"[{item.get('source_file','')}] {item.get('content','')[:180]}")

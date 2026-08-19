@@ -3,11 +3,54 @@
 """
 
 import os
+import re
 from pathlib import Path
 from dotenv import load_dotenv
 
+try:
+    import tomllib
+except ModuleNotFoundError:  # pragma: no cover - Python < 3.11 fallback
+    tomllib = None
+
 # 加载 .env 文件（如果存在）
 load_dotenv()
+
+
+def _parse_flat_toml_secrets(text: str) -> dict:
+    """Parse the flat key/value shape used by this app's Streamlit secrets."""
+    data = {}
+    for match in re.finditer(r'^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*["\'](.*?)["\']\s*$', text, re.MULTILINE):
+        data[match.group(1)] = match.group(2)
+    return data
+
+
+def _load_streamlit_secrets() -> dict:
+    """Load top-level Streamlit secrets without importing streamlit."""
+    secrets_path = Path(__file__).parent / ".streamlit" / "secrets.toml"
+    if not secrets_path.exists():
+        return {}
+    try:
+        if tomllib is not None:
+            with open(secrets_path, "rb") as f:
+                data = tomllib.load(f)
+            return data if isinstance(data, dict) else {}
+        return _parse_flat_toml_secrets(secrets_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+_STREAMLIT_SECRETS = _load_streamlit_secrets()
+
+
+def get_config_value(name: str, default: str = "") -> str:
+    """Read config from environment first, then Streamlit secrets, then default."""
+    value = os.getenv(name)
+    if value not in (None, ""):
+        return value
+    secret_value = _STREAMLIT_SECRETS.get(name)
+    if secret_value not in (None, ""):
+        return str(secret_value)
+    return default
 
 # ============================================================
 # 知识库路径
@@ -42,21 +85,21 @@ KB_TOP_FILES = [
 # ============================================================
 # 优先从 Streamlit Secrets 读取，其次环境变量，最后默认值
 # DeepSeek 配置会从 .streamlit/secrets.toml 中自动加载
-LLM_API_KEY = os.getenv("LLM_API_KEY", "")
-LLM_API_BASE = os.getenv("LLM_BASE_URL", "https://api.deepseek.com")
-LLM_MODEL = os.getenv("LLM_MODEL", "deepseek-chat")
+LLM_API_KEY = get_config_value("LLM_API_KEY", get_config_value("OPENAI_API_KEY", ""))
+LLM_API_BASE = get_config_value("LLM_BASE_URL", get_config_value("OPENAI_API_BASE", "https://api.deepseek.com"))
+LLM_MODEL = get_config_value("LLM_MODEL", "deepseek-chat")
 LLM_TEMPERATURE = 0.3
 LLM_MAX_TOKENS = 2048
 
 # Embedding 模型配置
 # 默认使用本地 HuggingFace 模型（免费、离线可用）
 # 可选 "local" 或 "api"
-EMBEDDING_MODE = os.getenv("EMBEDDING_MODE", "local")
-EMBEDDING_LOCAL_MODEL = os.getenv("EMBEDDING_LOCAL_MODEL", "BAAI/bge-small-zh-v1.5")
+EMBEDDING_MODE = get_config_value("EMBEDDING_MODE", "local")
+EMBEDDING_LOCAL_MODEL = get_config_value("EMBEDDING_LOCAL_MODEL", "BAAI/bge-small-zh-v1.5")
 # 如果使用 API 模式：
-EMBEDDING_API_KEY = os.getenv("EMBEDDING_API_KEY", "")
-EMBEDDING_API_BASE = os.getenv("EMBEDDING_API_BASE", "https://api.openai.com/v1")
-EMBEDDING_API_MODEL = os.getenv("EMBEDDING_API_MODEL", "text-embedding-3-small")
+EMBEDDING_API_KEY = get_config_value("EMBEDDING_API_KEY", "")
+EMBEDDING_API_BASE = get_config_value("EMBEDDING_API_BASE", "https://api.openai.com/v1")
+EMBEDDING_API_MODEL = get_config_value("EMBEDDING_API_MODEL", get_config_value("EMBEDDING_MODEL", "text-embedding-3-small"))
 
 # ============================================================
 # 向量数据库配置
@@ -80,21 +123,21 @@ MMR_LAMBDA = 0.7  # MMR 多样性参数，1=纯相关，0=纯多样
 # ============================================================
 # Rerank 重排序 (LLM-based)
 # ============================================================
-ENABLE_RERANK = os.getenv("ENABLE_RERANK", "true").lower() == "true"
+ENABLE_RERANK = get_config_value("ENABLE_RERANK", "true").lower() == "true"
 RERANK_TOP_K = 3         # Rerank 后保留的文档数
 RERANK_CANDIDATE_K = 10  # 送入 Rerank 的候选文档数
 
 # ============================================================
 # 查询改写 / 多路召回
 # ============================================================
-ENABLE_QUERY_REWRITE = os.getenv("ENABLE_QUERY_REWRITE", "true").lower() == "true"
+ENABLE_QUERY_REWRITE = get_config_value("ENABLE_QUERY_REWRITE", "true").lower() == "true"
 REWRITE_COUNT = 3  # 改写后的查询数量
 REWRITE_RETRIEVAL_K = 3  # 每个改写查询的检索数量
 
 # ============================================================
 # 知识图谱
 # ============================================================
-ENABLE_KG = os.getenv("ENABLE_KG", "true").lower() == "true"
+ENABLE_KG = get_config_value("ENABLE_KG", "true").lower() == "true"
 KG_PERSIST_DIR = os.path.join(CHROMA_PERSIST_DIR, "graph")
 KG_MAX_ENTITIES_PER_CHUNK = 5
 KG_RETRIEVAL_DEPTH = 2  # 子图检索跳数
@@ -116,6 +159,14 @@ SIDEBAR_WIDTH = 400
 
 # 对话历史最大轮数（超出自动截断旧消息）
 MAX_CHAT_HISTORY = 20
+
+# ============================================================
+# Agent kernel budgets
+# ============================================================
+AGENT_MAX_STEPS = int(get_config_value("AGENT_MAX_STEPS", "12"))
+AGENT_MAX_REPLANS = int(get_config_value("AGENT_MAX_REPLANS", "2"))
+AGENT_TOOL_RETRIES = int(get_config_value("AGENT_TOOL_RETRIES", "1"))
+AGENT_GROUND_TOP_K = int(get_config_value("AGENT_GROUND_TOP_K", "3"))
 
 # ============================================================
 # 笔记类型颜色映射（用于UI展示）

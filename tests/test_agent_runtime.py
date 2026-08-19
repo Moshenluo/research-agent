@@ -93,3 +93,37 @@ def test_runtime_retries_failed_tool_once():
     result = runtime.run("x")
     assert state["n"] == 2
     assert any(t.ok for t in result.trace if t.tool == "kb.search")
+
+
+def test_runtime_respects_replan_budget():
+    registry = ToolRegistry()
+
+    def kb_search(query: str = "", top_k: int = 3, note_type: str | None = None):
+        return {"ok": True, "results": [], "sources": []}
+
+    registry.register(
+        ToolSpec(
+            name="kb.search",
+            description="search",
+            schema={"type": "object", "properties": {"query": {"type": "string"}}},
+            side_effect="read",
+            cost=1,
+        ),
+        kb_search,
+    )
+
+    def planner_llm(prompt: str) -> str:
+        return '''{"intent":"general","steps":[
+          {"tool":"kb.search","args":{"query":"x"},"needs_evidence":true},
+          {"tool":"finalize","args":{},"needs_evidence":true}
+        ]}'''
+
+    runtime = AgentRuntime(
+        registry=registry,
+        planner_llm=planner_llm,
+        answer_llm=lambda p: "ok",
+        max_steps=6,
+        max_replans=0,
+    )
+    result = runtime.run("x")
+    assert "预算不足" in result.answer

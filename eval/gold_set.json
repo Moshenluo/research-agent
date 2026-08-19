@@ -1,0 +1,14 @@
+{
+  "items": [
+    {"id": "q1", "question": "什么是 RAG？", "must_cite_substring": ".md", "notes": "learn"},
+    {"id": "q2", "question": "LoRA 微调实验怎么复现？", "must_cite_substring": ".md", "notes": "experiment"},
+    {"id": "q3", "question": "Transformer 怎么学？", "must_cite_substring": ".md", "notes": "learn"},
+    {"id": "q4", "question": "知识库增量索引的流程是什么？", "must_cite_substring": ".md", "notes": "workflow"},
+    {"id": "q5", "question": "为什么选择 Chroma 做向量库？", "must_cite_substring": ".md", "notes": "decision"},
+    {"id": "q6", "question": "MMR 检索有什么用？", "must_cite_substring": ".md", "notes": "learn"},
+    {"id": "q7", "question": "Obsidian 双向链接如何参与检索？", "must_cite_substring": ".md", "notes": "explore"},
+    {"id": "q8", "question": "实验笔记和 skill 笔记有什么区别？", "must_cite_substring": ".md", "notes": "learn"},
+    {"id": "q9", "question": "如何做查询改写多路召回？", "must_cite_substring": ".md", "notes": "workflow"},
+    {"id": "q10", "question": "知识图谱检索失败时系统应如何降级？", "must_cite_substring": ".md", "notes": "decision"}
+  ]
+}
